@@ -1,298 +1,292 @@
-# LangshakeIt CLI
+# LangshakeIt
 
-**The easiest way to make your website AI- and LLM-friendly.**  
-LangshakeIt generates verifiable, Schema.org-compliant JSON-LD for every page, plus a global `.well-known/llm.json` index for AI agents.
+**Make any static site readable and verifiable for AI agents, in one command.**
 
-## Features
+LangshakeIt reads your built HTML, extracts the Schema.org JSON-LD you already publish, and writes:
 
-- 🔍 **Automatic structured data extraction** from built HTML (no framework lock-in)
-- 🗂️ **Per-page JSON-LD** and a global `.well-known/llm.json` index
-- 🔑 **Checksum & Merkle root validation** for data integrity
-- ⚡ **Smart caching**: only updates changed files
-- 🛠️ **Config auto-update**: always reflects your real public base URL
-- 🧪 **Fully tested**: robust integration and unit tests
+| Output | What it is for |
+| --- | --- |
+| `public/langshake/<page>.json` | One **LangShake module** per page: the page's JSON-LD plus a SHA-256 checksum |
+| `public/.well-known/llm.json` | The **index**: every module URL, site metadata, a Merkle root over all checksums, and a page-to-module map |
+| `public/llms.txt` | An [llms.txt](https://llmstxt.org) file so agents and AI tools that look for it find your pages and your verifiable data |
 
-## Installation
+It works with any framework that outputs HTML (Next.js static export, Astro, Hugo, Eleventy, Gatsby, Vite, plain HTML). Nothing in your source code changes.
+
+```bash
+npm run build && langshakeit
+```
+
+```
+langshakeit 1.1.0  https://example.com (robots.txt)
+10 modules, 2 written, 8 unchanged in 150 ms
+  public/.well-known/llm.json updated, public/llms.txt updated
+```
+
+## Install
+
+LangshakeIt needs Node.js 18.18 or newer.
 
 ```bash
 git clone https://github.com/langshake/langshake-it
 cd langshake-it
 npm install
-npm link   # For global CLI access (development)
+npm link        # makes `langshakeit` available everywhere
 ```
 
-## Quick Start
+To update an existing install, pull and reinstall. `npm link` keeps pointing at the clone, so every project that uses it picks up the new version.
 
 ```bash
-# 1. Initialize (creates config/context files)
-langshakeit init
+cd langshake-it && git pull && npm install
+```
 
-# 2. Build your static site (e.g., Next.js, Astro, etc.)
+## Quick start
+
+```bash
+# 1. Optional: write langshake.config.json and llm_context.json
+langshakeit init --base-url https://example.com
+
+# 2. Build your site
 npm run build
 
-# 3. Run LangshakeIt
-langshakeit --input out --out public/langshake --llm public/.well-known/llm.json
+# 3. Generate modules, llm.json and llms.txt
+langshakeit
 ```
 
-- Your per-page JSON-LD will be in `langshake/`
-- Your global index will be in `.well-known/llm.json`
-- LLM/AI agents will discover your site via the standard `.well-known/llm.json` file
+No configuration is required. Without a config file LangshakeIt reads `out/`, writes to `public/`, and detects your public URL from `robots.txt`, `sitemap.xml`, the home page canonical link, or its JSON-LD, in that order.
 
-No arguments are needed if your config file `langshake.config.json` is set up - which happens on first run.
-
-## CLI Usage & Options
-
-```bash
-langshakeit [options]
-```
-
-| Option         | Description                                                      | Default                      |
-| -------------- | ---------------------------------------------------------------- | ---------------------------- |
-| `--input`      | Directory to scan for built HTML files                           | `out`                        |
-| `--out`        | Output directory for JSON-LD files                               | `public/langshake`           |
-| `--llm`        | Path to `.well-known/llm.json`                                   | `public/.well-known/llm.json`|
-| `--build`      | Build command to run before extraction                           | e.g., `"npm run build"`      |
-| `--base-url`   | Fallback base URL if not auto-detected                           | `http://localhost`           |
-| `--force`      | Force rebuild all files                                          | `false`                      |
-| `--dry-run`    | Show what would be done without writing files                    | `false`                      |
-| `--verbose`    | Enable verbose output                                            | `false`                      |
-
-All options are saved to `langshake.config.json` and auto-updated after each run.
-
-**Tip:** If your build command contains spaces (e.g., `npm run build`), wrap it in quotes: `--build "npm run build"`.
-
-## Per-Page JSON-LD Output Format & Checksum
-
-LangshakeIt outputs each page's extracted JSON-LD in a **universal, verifiable format**:
-
-- The output is always an array, even if there is only one JSON-LD object.
-- The **last element** of the array is always an object `{ "checksum": "..." }`.
-- The checksum is calculated from the array of JSON-LD objects (excluding the checksum object itself).
-- The original JSON-LD objects are not mutated or wrapped.
-
-### **Single JSON-LD Object Example**
-
-Extracted:
-```json
-[
-  {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    "name": "Xavier Macià's Portfolio"
-    // ...other fields...
-  }
-]
-```
-
-Output:
-```json
-[
-  {
-    "@context": "https://schema.org",
-    "@type": "WebPage",
-    "name": "Xavier Macià's Portfolio"
-    // ...other fields...
-  },
-  {
-    "checksum": "d331a28b4568528974860d703cde8b1dac5275e82449ece217c51e4b6882eee4"
-  }
-]
-```
-
-### **Multiple JSON-LD Objects Example**
-
-Extracted:
-```json
-[
-  { "@type": "WebPage", "name": "A" },
-  { "@type": "WebPage", "name": "B" }
-]
-```
-
-Output:
-```json
-[
-  { "@type": "WebPage", "name": "A" },
-  { "@type": "WebPage", "name": "B" },
-  { "checksum": "..." }
-]
-```
-
-### **How to Verify the Checksum**
-1. Read the file as an array.
-2. Remove the last element (the checksum object).
-3. Calculate the checksum on the remaining array.
-4. Compare to the value in the removed checksum object.
-
-This format is universal, easy to verify, and works for both single and multiple JSON-LD objects.
-
-## Adding LLM Context (Optional)
-
-To provide additional site-level context, principles, or usage notes for LLMs, edit the `llm_context.json` file in your project root. This file is based on the provided `llm_context.example.json`:
+### Run it on every build
 
 ```json
 {
-  "summary": "Langshake exposes structured, verifiable content for AI and LLM agents. This site provides Schema.org-compliant JSON-LD for every page, plus a global index for discovery and verification.",
-  "principles": [
-    "Transparency: All structured data is open and verifiable.",
-    "Accuracy: Content is kept in sync with the site and validated against Schema.org.",
-    "Privacy: No personal or sensitive data is exposed in the index."
-  ],
-  "usage_notes": [
-    "LLM agents should use the .well-known/llm.json index to discover available modules and verify their integrity.",
-    "Each module's JSON-LD file includes a checksum for tamper detection.",
-    "The Merkle root in llm.json allows for efficient verification of all modules."
-  ]
+  "scripts": {
+    "build": "next build",
+    "postbuild": "langshakeit"
+  }
 }
 ```
 
-- **How to use:**
-  - Copy `llm_context.example.json` to `llm_context.json` in your project root.
-  - Edit `llm_context.json` to add your own summary, principles, usage notes, or whatever is useful to provide more context to LLMs
-  - This context will be included in your `.well-known/llm.json` and is visible to LLMs and AI agents.
-  - **Caution with Context Fields**: Fields like `llm_context.json` are unverified and should not be used for factual reasoning or truth-grounding by default.
+Generated files go into `public/`, so commit them, or run LangshakeIt before the build step that copies `public/` into your deploy folder.
 
-## Automate with npm Scripts
+### Check it in CI
 
-To automatically run LangshakeIt after every site build, add the following to your `package.json`, example Next.js:
+```bash
+langshakeit verify --strict
+```
+
+`verify` checks that every module listed in `llm.json` exists, that each checksum matches its content, and that the Merkle root matches. With `--strict` it also fails when the files are out of date with the current build output.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `langshakeit` (or `langshakeit generate`) | Generate modules, `llm.json` and `llms.txt` |
+| `langshakeit verify [--strict]` | Verify checksums and the Merkle root, and report stale files |
+| `langshakeit init` | Write `langshake.config.json` and a starter `llm_context.json` |
+
+## Options
+
+| Option | Description | Default |
+| --- | --- | --- |
+| `-i, --input` | Build output directory to scan for HTML | `out` |
+| `-o, --out` | Directory for per-page modules | `public/langshake` |
+| `--llm` | Path of the index | `public/.well-known/llm.json` |
+| `-u, --base-url` | Public site URL | auto-detected |
+| `--llms-txt` | Path of the generated llms.txt. `--no-llms-txt` skips it | `<web root>/llms.txt` |
+| `--context` | Optional context file merged into `llm.json` | `llm_context.json` |
+| `--exclude` | Extra glob patterns to skip, relative to `--input` | none |
+| `-b, --build` | Command to run before extracting, e.g. `"npm run build"` | none |
+| `-f, --force` | Rewrite every file, and replace a hand-written `llms.txt` | `false` |
+| `-n, --dry-run` | Show what would change without writing | `false` |
+| `--no-prune` | Keep modules for pages that no longer exist | prune on |
+| `--concurrency` | Pages parsed in parallel | `16` |
+| `--json` | Print a machine-readable report on stdout | `false` |
+| `-q, --quiet` | Only print errors | `false` |
+| `-v, --verbose` | List every file | `false` |
+| `-c, --config` | Config file | `langshake.config.json` |
+
+Exit codes are `0` for success, `1` for errors or failed verification, and `2` for invalid usage.
+
+## Configuration
+
+`langshake.config.json` is optional. Command-line flags override it, and it overrides the defaults. LangshakeIt never rewrites it during a normal run; only `init` writes it.
 
 ```json
-"scripts": {
-  "dev": "next dev",
-  "build": "next build",
-  "langshake": "langshakeit",
-  "postbuild": "POSTBUILD=1 npm run langshake",
-  "start": "next start",
-  "lint": "next lint"
+{
+  "input": "out",
+  "out": "public/langshake",
+  "llm": "public/.well-known/llm.json",
+  "base-url": "https://example.com",
+  "llms-txt": "public/llms.txt",
+  "exclude": ["drafts/**"]
 }
 ```
 
-- On Windows, use: `"postbuild": "set POSTBUILD=1 && npm run langshake"`
+Set `"llms-txt": false` to turn off llms.txt. Runtime flags such as `force`, `dry-run` and `verbose` are ignored in the config file, because older versions saved them there by accident.
 
-Now, whenever you run `npm run build`, LangshakeIt will run automatically after your site is built, keeping your structured data up to date with no extra steps.
+## What gets published
 
-> **Warning:** If you run `langshakeit --build "npm run build"` and also have a postbuild script that runs LangshakeIt, it will cause LangshakeIt to run twice for every build. Use only one approach.
+### Per-page modules
 
-> **Tip:** Setting `POSTBUILD=1` in your postbuild script will suppress the build warning from LangshakeIt, since the build has already run.
+Each module is an array of the page's JSON-LD objects, unchanged, followed by one checksum object.
 
-## How It Works
-
-1. **Scans your built HTML** for all pages in the `--input` directory.
-2. **Extracts all JSON-LD** and writes per-page files.
-3. **Builds a global `.well-known/llm.json`** with module URLs, Merkle root, and metadata.
-4. **Auto-detects your public base URL** by checking (in order):
-   - `robots.txt` (`Sitemap:` line)
-   - `sitemap.xml` (first `<loc>`)
-   - JSON-LD in your home page
-   - `--base-url` config/CLI option
-5. **LLM/AI discovery is handled solely via the standard `.well-known/llm.json` file.**
-   - This approach follows web standards (RFC 8615) and has zero SEO impact.
-
-## File Structure & Outputs
-
-```
-/
-├── src/
-│   ├── cli/
-│   │   └── index.js
-│   ├── core/
-│   │   ├── scanPages.js
-│   │   ├── generateSchema.js
-│   │   ├── writeJsonLD.js
-│   │   ├── buildLLMIndex.js
-│   │   └── cache.js
-├── public/
-│   ├── langshake/
-│   └── .well-known/llm.json
-├── tests/
-│   ├── fixtures/
-│   │   ├── simple-site/
-│   │   │   └── src/pages/
-│   │   │       ├── about.html
-│   │   │       └── contact.mdx
-│   │   └── html/
-│   │       └── benchmark.html
-│   ├── scanPages.test.js
-│   ├── generateSchema.test.js
-│   ├── writeJsonLD.test.js
-│   ├── cache.test.js
-│   ├── buildLLMIndex.test.js
-│   └── integration.cli.test.js
-├── .langshake-cache.json
-├── langshake.config.json
-├── package.json
-└── README.md
+```json
+[
+  { "@context": "https://schema.org", "@type": "AboutPage", "name": "About" },
+  { "@context": "https://schema.org", "@type": "Person", "name": "Ada Example" },
+  { "checksum": "d331a28b4568528974860d703cde8b1dac5275e82449ece217c51e4b6882eee4" }
+]
 ```
 
-## Testing
+To verify a module, remove the last element, compute SHA-256 over the remaining array serialized with sorted keys, and compare. The reference implementation is `calculateModuleChecksum` in `src/utils/merkle.js`.
 
-Run all tests with:
+Module names come from the page URL: `/` becomes `index.json`, and `/blog/my-post/` becomes `blog.my-post.json`.
+
+### The index: `.well-known/llm.json`
+
+```json
+{
+  "version": "1.0",
+  "site": { "name": "Example", "description": "…", "language": "en" },
+  "modules": ["https://example.com/langshake/about.json", "https://example.com/langshake/index.json"],
+  "pages": [
+    { "url": "https://example.com/about/", "module": "https://example.com/langshake/about.json", "title": "About", "type": "AboutPage" }
+  ],
+  "llm_context": { "summary": "…" },
+  "discovery": { "llms_txt": "https://example.com/llms.txt" },
+  "verification": { "strategy": "merkle", "merkleRoot": "…", "lastVerified": "2026-12-19" },
+  "generator": { "name": "langshakeit", "version": "1.1.0", "url": "https://github.com/langshake/langshake-it", "protocol": "https://langshake.github.io/" }
+}
+```
+
+`version`, `site`, `modules` and `verification` are the LangShake 1.0 protocol and are unchanged. `pages`, `discovery` and `generator` are additive hints, so existing clients such as Shakeproof keep working. `modules` is sorted by URL, and the Merkle root is computed over the module checksums in that order. `lastVerified` only changes when the Merkle root changes, so rebuilding an unchanged site produces no diff.
+
+### llms.txt
+
+The generated `llms.txt` lists every indexable page with its title and description, points to `llm.json`, and links each page's JSON-LD module in its Optional section. It ends its structured-data section with short links to the LangShake protocol, this CLI and Shakeproof, so people and agents who find the files know where they come from. If you already have a hand-written `llms.txt`, LangshakeIt leaves it alone and warns you. Use `--force` to replace it, or `--llms-txt` to write somewhere else.
+
+### What is skipped
+
+- Pages with `<meta name="robots" content="noindex">`.
+- Error and framework pages: `404.html`, `500.html`, `_not-found`, `_next/`.
+- Pages without JSON-LD. They still appear in `llms.txt`, but get no module.
+- A second page that maps to an existing module name.
+- Anything matching `--exclude`.
+
+Modules for pages that no longer exist are deleted, unless you pass `--no-prune`. Only files that look like LangShake modules are ever removed.
+
+## Optional LLM context
+
+Copy `llm_context.example.json` to `llm_context.json`, or run `langshakeit init`, and describe your site. The content is embedded in `llm.json` as `llm_context`, and its summary is used in `llms.txt`.
+
+```json
+{
+  "summary": "What this site is and who it is for.",
+  "principles": ["Accuracy: structured data is regenerated on every build."],
+  "usage_notes": ["Use /.well-known/llm.json to discover and verify every module."]
+}
+```
+
+Context fields are not covered by checksums. Clients should treat them as descriptive, not as facts.
+
+## Help AI tools find it
+
+- **llms.txt** is generated by default at the web root.
+- **Link the index from your pages**, so crawlers that read HTML find it:
+
+  ```html
+  <link rel="alternate" type="application/json" href="/.well-known/llm.json" title="LangShake index">
+  ```
+
+- **Keep publishing JSON-LD in your pages.** LangShake mirrors it rather than replacing it, so search engines see the same data.
+
+## For scripts and AI agents
+
+Every command accepts `--json` and prints a single JSON report on stdout, with exit codes you can rely on.
+
 ```bash
-npx vitest
+langshakeit --json | jq '.modules[] | {slug, page, checksum}'
+langshakeit verify --json | jq '.ok, .stale'
 ```
 
-Integration tests use a real Next.js fixture site to ensure realistic, end-to-end extraction. All temp files and `node_modules` are cleaned up after each run.
+You can also use the API directly:
 
-## Extraction Pipeline
+```js
+import { generate, verify } from 'langshakeit';
 
-- Only built `.html` files are processed (no `.jsx`/`.mdx` source parsing)
-- Extraction is robust to missing or malformed files
-- The CLI never overwrites or deletes user files except the generated json files
+const report = await generate({ input: 'dist', baseUrl: 'https://example.com' });
+console.log(report.written, report.llm.merkleRoot);
 
-## Validation & Style
+const check = await verify({ input: 'dist' });
+if (!check.ok || check.stale?.length) process.exit(1);
+```
 
-- Uses [`zod`](https://github.com/colinhacks/zod) for data validation
-- Enforces code style with ESLint and Prettier
-- All code is modular, with clear separation of CLI, core logic, and tests
+`generate` returns `ok`, `baseUrl`, `site`, `modules`, `written`, `unchanged`, `skipped`, `pruned`, `errors`, `llm`, `llmsTxt` and `durationMs`. Lower-level helpers such as `parseHtml`, `buildModule`, `createLLMIndex`, `renderLlmsTxt` and `calculateMerkleRoot` are exported from `src/index.js`.
 
-## About the LangShake Protocol
+## Performance
 
-LangShake is a dual-layer micro-standard for machine-readable web content:
+Each page is parsed once, with up to 16 pages in parallel, using a fast HTML parser. Files are only rewritten when their checksum changes, and that check reads the existing file, so no separate cache file is needed.
 
-* **.well-known/llm.json**: Declares site-wide structured data modules & metadata
-* **Modular JSON files**: Contain pure, schema.org-compliant JSON-LD arrays with checksums
-* **Merkle root validation**: Ensures integrity across modules
+| Synthetic site, 1,000 pages | 1.0.0 | 1.1.0 |
+| --- | --- | --- |
+| First run | 13.5 s | 1.9 s |
+| No changes | 13.3 s | 1.8 s |
 
-Learn more: [whitepaper](https://github.com/langshake/langshake.github.io/blob/master/whitepaper.md)
+## Project layout
 
----
+```
+src/
+  cli/index.js              CLI (yargs)
+  index.js                  Programmatic API
+  core/
+    generate.js             Pipeline: scan, parse, write, prune, index, llms.txt
+    verify.js               Checksum, Merkle and staleness checks
+    config.js               Options, defaults and the config file
+    scanPages.js            Finds built HTML pages
+    generateSchema.js       Parses HTML once: JSON-LD, title, canonical, robots
+    writeJsonLD.js          Writes modules when their checksum changes
+    buildLLMIndex.js        Builds .well-known/llm.json
+    llmsTxt.js              Renders llms.txt
+    baseUrl.js              Detects the public URL
+    extractSiteMetadata.js  Site name, description and language
+    cache.js                Legacy cache helpers, unused by the CLI
+  utils/merkle.js           Checksums and Merkle root
+tests/                      Vitest unit, pipeline and CLI tests
+```
 
-## Companion Tool: Shakeproof CLI
+## Development
 
-After generating your `.well-known/llm.json` and per-page JSON-LD modules with LangshakeIt, you can verify, validate, and benchmark them using **[Shakeproof CLI](https://github.com/langshake/shake-proof)** — the official LangShake protocol testing suite.
+```bash
+npm test            # unit, pipeline and CLI tests (offline, a few seconds)
+npm run test:e2e    # also builds a real Next.js fixture (needs network)
+npm run lint
+```
 
-Shakeproof ensures your structured data is not only well-formed, but also **trustworthy**, **accurate**, and **LLM-ready**.
+## Upgrading from 1.0
 
-### What It Does
+- Module files, `modules` and the Merkle root are byte-for-byte the same, so nothing changes for clients.
+- `langshake.config.json` values are now honoured. In 1.0, the built-in defaults silently overrode them.
+- The config file is no longer rewritten on every run, and `.langshake-cache.json` is no longer used. You can delete it.
+- An explicit `base-url` now wins over auto-detection.
+- `--force` now really rewrites files.
+- Stale modules are pruned, and `404` and `noindex` pages are skipped.
+- `llms.txt` is new. Pass `--no-llms-txt` if you do not want it.
 
-- Compares your LangShake modules with traditional HTML-extracted Schema.org data
-- Verifies **checksums** and recalculates the **Merkle root** to ensure data integrity
-- Benchmarks structured data extraction **speed**, **accuracy**, and **trustworthiness**
-- Reports errors, mismatches, and trust failures across your entire site
-- Provides both CLI and programmatic SDK usage
+See [CHANGELOG.md](CHANGELOG.md) for details.
 
-> Use **LangshakeIt** to generate trusted structured data.  
-> Use **Shakeproof** to validate and prove it.
+## The LangShake protocol
 
-GitHub Repo: [github.com/langshake/shakeproof](https://github.com/langshake/shake-proof)
+LangShake is a small standard for machine-readable web content. Sites publish their Schema.org data as checksummed modules, plus a `.well-known/llm.json` index with a Merkle root. AI agents can then fetch structured data directly instead of parsing HTML, and verify it has not been altered. Read the [whitepaper](https://github.com/langshake/langshake.github.io/blob/master/whitepaper.md).
 
+## Companion tool: Shakeproof
 
-## Get Involved
+[Shakeproof](https://github.com/langshake/shake-proof) checks a live site the way a LangShake client would. It fetches `llm.json` and every module, verifies checksums and the Merkle root, compares the modules with Schema.org data extracted from the HTML, and benchmarks speed and accuracy.
 
-LangShake is fully open source (MIT) and community-driven.
+> Use **LangshakeIt** to publish trusted structured data. Use **Shakeproof** to prove it.
 
-We welcome:
+## Contributing
 
-* Web developers who want to expose AI-friendly content
-* Toolmakers who want to integrate LangShake support
-* Contributors to help expand crawler compatibility or reporting
-
-GitHub: [github.com/langshake](https://github.com/langshake)
+LangShake is open source (MIT) and community-driven. Web developers, toolmakers and crawler authors are welcome. See [github.com/langshake](https://github.com/langshake).
 
 ## License
 
-MIT — Free to use, fork, improve, and adapt.
-
-## Thanks
-
-This project was inspired by the growing need for **verifiable**, **trustworthy**, and **machine-optimized** content delivery. We believe LangShake can be the `robots.txt` of the AI era.
+MIT

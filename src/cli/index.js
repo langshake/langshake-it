@@ -5,365 +5,214 @@ import chalk from 'chalk';
 import fs from 'fs-extra';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import xml2js from 'xml2js';
 
-// --- Langshake Core Imports ---
-import { scanPages } from '../core/scanPages.js';
-import { generateSchema } from '../core/generateSchema.js';
-import { writeJsonLD } from '../core/writeJsonLD.js';
-import { readCache, writeCache } from '../core/cache.js';
-import { buildLLMIndex, loadLLMContext } from '../core/buildLLMIndex.js';
-import { extractSiteMetadata } from '../core/extractSiteMetadata.js';
+import { generate } from '../core/generate.js';
+import { verify } from '../core/verify.js';
+import { CONFIG_FILE, DEFAULTS, GENERATOR, loadConfig, resolveOptions, saveConfig } from '../core/config.js';
+import { detectBaseUrl } from '../core/baseUrl.js';
+import { parseHtmlFile } from '../core/generateSchema.js';
 
-const CONFIG_FILE = path.resolve(process.cwd(), 'langshake.config.json');
-const DEFAULT_INPUT = 'out';
-const DEFAULT_OUT = 'public/langshake';
-const DEFAULT_LLM = 'public/.well-known/llm.json';
+const EXAMPLE_CONTEXT = {
+  summary: 'One or two sentences that tell AI agents what this site is and who it is for.',
+  principles: ['Accuracy: structured data is generated from the published pages on every build.'],
+  usage_notes: [
+    'Use /.well-known/llm.json to discover every JSON-LD module and verify it with its checksum and the Merkle root.',
+    'llm_context is descriptive and unverified; rely on the module data for facts.',
+  ],
+};
 
-/**
- * Load config from langshake.config.json if it exists.
- * @returns {Promise<object>} Config object or {}
- */
-async function loadConfig() {
-  try {
-    if (await fs.pathExists(CONFIG_FILE)) {
-      return await fs.readJson(CONFIG_FILE);
-    }
-  } catch (e) {
-    // Reason: Ignore config read errors, fallback to defaults
-  }
-  return {};
-}
+/** Options shared by all commands. No yargs defaults: unset flags must not override the config file. */
+const sharedOptions = {
+  input: { alias: 'i', type: 'string', describe: 'Build output directory to scan for HTML', defaultDescription: DEFAULTS.input },
+  out: { alias: 'o', type: 'string', describe: 'Directory for per-page JSON-LD modules', defaultDescription: DEFAULTS.out },
+  llm: { type: 'string', describe: 'Path of the .well-known/llm.json index', defaultDescription: DEFAULTS.llm },
+  'base-url': { alias: 'u', type: 'string', describe: 'Public site URL, e.g. https://example.com', defaultDescription: 'auto-detected' },
+  'llms-txt': { type: 'string', describe: 'Path of the generated llms.txt (--no-llms-txt to skip)', defaultDescription: '<web root>/llms.txt' },
+  context: { type: 'string', describe: 'Optional site context merged into llm.json', defaultDescription: DEFAULTS.context },
+  exclude: { type: 'array', string: true, describe: 'Extra glob patterns to skip, relative to --input' },
+  config: { alias: 'c', type: 'string', describe: 'Config file', defaultDescription: CONFIG_FILE },
+  json: { type: 'boolean', describe: 'Print a machine-readable JSON report on stdout' },
+  quiet: { alias: 'q', type: 'boolean', describe: 'Only print errors' },
+  verbose: { alias: 'v', type: 'boolean', describe: 'List every file' },
+};
 
-/**
- * Save config to langshake.config.json
- * @param {object} config - Config object to save
- * @returns {Promise<void>}
- */
-async function saveConfig(config) {
-  const { build, ...configToSave } = config;
-  try {
-    await fs.writeJson(CONFIG_FILE, configToSave, { spaces: 2 });
-  } catch (e) {
-    console.warn(chalk.yellow('Warning: Could not save config file.'));
-  }
-}
+const generateOptions = {
+  build: { alias: 'b', type: 'string', describe: 'Command to build the site first, e.g. "npm run build"' },
+  force: { alias: 'f', type: 'boolean', describe: 'Rewrite every file, and replace a hand-written llms.txt' },
+  'dry-run': { alias: 'n', type: 'boolean', describe: 'Show what would change without writing' },
+  prune: { type: 'boolean', describe: 'Delete modules for pages that no longer exist (--no-prune to keep)', defaultDescription: 'true' },
+  concurrency: { type: 'number', describe: 'Pages parsed in parallel', defaultDescription: String(DEFAULTS.concurrency) },
+};
 
-/**
- * Merge CLI args with config file (CLI takes precedence)
- * @param {object} config - Loaded config
- * @param {object} argv - CLI args
- * @returns {object} Effective options
- */
-function mergeOptions(config, argv) {
-  // Only persist known options
-  const keys = ['input', 'out', 'llm', 'build', 'force', 'dry-run', 'verbose', 'base-url'];
-  const merged = {};
-  for (const key of keys) {
-    if (key === 'input') {
-      merged[key] = argv[key] !== undefined ? argv[key] : (config[key] !== undefined ? config[key] : DEFAULT_INPUT);
-    } else if (key === 'out') {
-      merged[key] = argv[key] !== undefined ? argv[key] : (config[key] !== undefined ? config[key] : DEFAULT_OUT);
-    } else if (key === 'llm') {
-      merged[key] = argv[key] !== undefined ? argv[key] : (config[key] !== undefined ? config[key] : DEFAULT_LLM);
-    } else {
-      merged[key] = argv[key] !== undefined ? argv[key] : config[key];
-    }
-  }
-  return merged;
-}
-
-/**
- * Langshake CLI entry point.
- * Parses arguments and displays a welcome message.
- */
-const argv = yargs(hideBin(process.argv))
-  .option('input', {
-    alias: 'i',
-    type: 'string',
-    description: 'Input directory (e.g., out, public, or your framework\'s build output)',
-    default: DEFAULT_INPUT,
-  })
-  .option('out', {
-    alias: 'o',
-    type: 'string',
-    description: 'Output directory for JSON-LD files',
-    default: DEFAULT_OUT,
-  })
-  .option('llm', {
-    type: 'string',
-    description: 'Path to .well-known/llm.json',
-    default: DEFAULT_LLM,
-  })
-  .option('build', {
-    type: 'string',
-    description: 'Build command to run before extraction (e.g., "npm run build")',
-  })
-  .option('force', {
-    type: 'boolean',
-    description: 'Force rebuild all files',
-    default: false,
-  })
-  .option('dry-run', {
-    type: 'boolean',
-    description: 'Show what would be done without writing files',
-    default: false,
-  })
-  .option('verbose', {
-    type: 'boolean',
-    description: 'Enable verbose output',
-    default: false,
-  })
-  .option('base-url', {
-    type: 'string',
-    description: 'Public base URL for the site (e.g., https://xevi.work)',
-    default: 'http://localhost',
-  })
-  .help()
-  .argv;
-
-function getDefaultConfig() {
+/** Map parsed argv to API option names, leaving unset flags undefined. */
+function explicitOptions(argv) {
   return {
-    input: DEFAULT_INPUT,
-    out: DEFAULT_OUT,
-    llm: DEFAULT_LLM,
-    build: undefined,
-    force: false,
-    'dry-run': false,
-    verbose: false,
-    'base-url': 'http://localhost',
+    input: argv.input,
+    out: argv.out,
+    llm: argv.llm,
+    baseUrl: argv.baseUrl,
+    llmsTxt: argv.llmsTxt,
+    context: argv.context,
+    exclude: argv.exclude,
+    prune: argv.prune,
+    concurrency: argv.concurrency,
+    force: argv.force,
+    dryRun: argv.dryRun,
   };
 }
 
-/**
- * Extract the base URL from robots.txt, sitemap.xml, or JSON-LD.
- * Priority: robots.txt (Sitemap:), then sitemap.xml, then JSON-LD, then config.
- * @param {string[]} possibleDirs - List of possible directories to check for robots.txt and sitemap.xml
- * @param {string[]} files - List of HTML file paths
- * @param {function} generateSchema - Function to extract JSON-LD from a file
- * @param {string} configBaseUrl - CLI/config base URL fallback
- * @returns {Promise<string>} The detected base URL
- */
-async function detectBaseUrl(possibleDirs, files, generateSchema, configBaseUrl) {
-  const fs = (await import('fs-extra')).default;
-  const path = (await import('path')).default;
-  for (const publicDir of possibleDirs) {
-    // 1. robots.txt
-    const robotsPath = path.join(publicDir, 'robots.txt');
-    if (await fs.pathExists(robotsPath)) {
-      const robotsContent = await fs.readFile(robotsPath, 'utf-8');
-      const sitemapLine = robotsContent.split('\n').find(line => line.trim().toLowerCase().startsWith('sitemap:'));
-      if (sitemapLine) {
-        const sitemapUrl = sitemapLine.split(':')[1]?.trim();
-        if (sitemapUrl && sitemapUrl.startsWith('http')) {
-          try {
-            const urlObj = new URL(sitemapUrl);
-            return urlObj.origin;
-          } catch {}
-        }
-      }
-    }
-    // 2. sitemap.xml
-    const sitemapPath = path.join(publicDir, 'sitemap.xml');
-    if (await fs.pathExists(sitemapPath)) {
-      const sitemapContent = await fs.readFile(sitemapPath, 'utf-8');
-      try {
-        const parsed = await xml2js.parseStringPromise(sitemapContent);
-        const firstLoc = parsed?.urlset?.url?.[0]?.loc?.[0];
-        if (typeof firstLoc === 'string' && firstLoc.startsWith('http')) {
-          const urlObj = new URL(firstLoc);
-          return urlObj.origin;
-        }
-      } catch {}
-    }
-  }
-  // 3. JSON-LD from first HTML file
-  if (files.length > 0) {
-    const schemas = await generateSchema(files[0]);
-    let url = schemas[0]?.url || schemas[0]?.['@id'];
-    if (!url && schemas[0]?.mainEntityOfPage) {
-      url = schemas[0].mainEntityOfPage.url || schemas[0].mainEntityOfPage['@id'];
-    }
-    if (typeof url === 'string' && url.startsWith('http')) {
-      try {
-        const urlObj = new URL(url);
-        return urlObj.origin;
-      } catch {}
-    }
-  }
-  // 4. Fallback to config/CLI
-  return configBaseUrl || 'http://localhost';
+function makeLogger(argv) {
+  const silent = argv.json || argv.quiet;
+  return {
+    info: (msg) => !silent && console.log(msg),
+    detail: (msg) => !silent && argv.verbose && console.log(msg),
+    warn: (msg) => !argv.json && console.warn(chalk.yellow(msg)),
+    error: (msg) => console.error(chalk.red(msg)),
+  };
 }
 
-(async () => {
-  async function ensureConfig() {
-    if (!(await fs.pathExists(CONFIG_FILE))) {
-      await saveConfig(getDefaultConfig());
-      console.log(chalk.green('langshake.config.json initialized with default settings.'));
-    }
-  }
-
-  if (process.argv.includes('init')) {
-    await saveConfig(getDefaultConfig());
-    console.log(chalk.green('langshake.config.json initialized with default settings.'));
-    process.exit(0);
-  }
-
-  // Auto-init config if missing
-  await ensureConfig();
-
-  // --- Main Extraction and Processing Logic ---
-  // (move your main CLI logic here)
-  // Load config and merge with CLI args
-  let config = await loadConfig();
-  let options = mergeOptions(config, argv);
-
-  // Safeguard: If in postbuild and build is set, warn, ignore, and clean config
-  if (process.env.npm_lifecycle_event === 'postbuild' && options.build) {
-    console.error(chalk.red('Warning: --build should not be used in postbuild. Ignoring build command to prevent recursion.'));
-    delete options.build;
-    if (config.build) {
-      delete config.build;
-      await saveConfig(config);
-    }
-  }
-
-  // Save new/changed options back to config (without build)
-  await saveConfig(options);
-
-  // Build step integration
-  if (options.build) {
-    console.log(chalk.blue(`\nRunning build command: ${options.build}`));
-    const [cmd, ...args] = options.build.split(' ');
-    const result = spawnSync(cmd, args, { stdio: 'inherit', shell: true });
-    if (result.status !== 0) {
-      console.error(chalk.red(`Build command failed with exit code ${result.status}. Aborting.`));
-      process.exit(result.status || 1);
-    }
-    console.log(chalk.green('Build completed successfully.'));
-  } else if (!process.env.POSTBUILD) {
-    console.log(chalk.yellow('No build command specified. Your build output may be stale.'));
-  }
-
-  // --- Main Pipeline ---
-  // 1. Scan for pages
-  if (!options.input || !options.out || !options.llm) {
-    console.error(chalk.red('Missing required options: --input, --out, --llm. Please specify them on first run.'));
-    process.exit(1);
-  }
-
-  const files = await scanPages(options.input);
-  if (files.length === 0) {
-    console.warn(chalk.yellow('No supported files found in input directory. Nothing to process.'));
-    process.exit(0);
-  }
-  if (options.verbose) {
-    console.log(chalk.gray(`Found ${files.length} files to process.`));
-  }
-
-  // 2. Load cache
-  let cache = await readCache();
-  let modules = [];
-  let writtenCount = 0;
-  let skippedCount = 0;
-  let errorCount = 0;
-
-  // 3. Process each file
-  const siteRoot = path.resolve(process.cwd(), options.input);
-  const baseUrl = await detectBaseUrl([siteRoot], files, generateSchema, options['base-url'] || 'http://localhost');
-  options['base-url'] = baseUrl;
-  await saveConfig(options);
-
-  // Print effective options (after base-url detection)
-  console.log(chalk.green.bold('Langshake CLI'));
-  console.log(chalk.gray('For help, use --help.'));
-  console.log(chalk.cyan('Using options:'));
-  for (const [key, value] of Object.entries(options)) {
-    if (value !== undefined) {
-      console.log(`  ${key}: ${value}`);
-    }
-  }
-
-  for (const file of files) {
-    try {
-      const schemas = await generateSchema(file);
-      if (schemas.length === 0) {
-        if (options.verbose) console.log(chalk.yellow(`No JSON-LD found in ${file}`));
-        continue;
-      }
-      // Derive slug from url if present and valid
-      let slug;
-      const url = schemas[0]?.url;
-      if (typeof url === 'string') {
-        try {
-          const u = new URL(url);
-          // Remove leading/trailing slashes from pathname, replace / with .
-          let pathPart = u.pathname.replace(/^\/+/g, '').replace(/\/+$/g, '');
-          slug = pathPart.replace(/\//g, '.');
-          if (!slug) slug = 'index';
-        } catch {
-          // If URL parsing fails, fallback to filename
-          slug = path.basename(file, path.extname(file));
-        }
-      } else {
-        slug = path.basename(file, path.extname(file));
-      }
-      // Ensure home page is saved as index.json
-      let filename = slug === '' ? 'index' : slug;
-      if (filename === undefined || filename === null || filename === '') filename = 'index';
-      if (options['dry-run']) {
-        console.log(chalk.blue(`[Dry Run] Would write: ${filename}.json`));
-        skippedCount++;
-        continue;
-      }
-      const result = await writeJsonLD(options.out, filename, schemas, cache);
-      // Construct the public URL for the module
-      const moduleUrl = `${baseUrl.replace(/\/$/, '')}/langshake/${filename}.json`;
-      modules.push({ path: moduleUrl, hash: result.hash });
-      if (result.written || options.force) {
-        writtenCount++;
-        if (options.verbose) console.log(chalk.green(`Wrote: ${result.file}`));
-      } else {
-        skippedCount++;
-        if (options.verbose) console.log(chalk.gray(`Skipped (unchanged): ${result.file}`));
-      }
-    } catch (err) {
-      errorCount++;
-      console.error(chalk.red(`Error processing ${file}: ${err.message}`));
-    }
-  }
-
-  // 4. Save cache
-  if (!options['dry-run']) {
-    await writeCache(undefined, cache);
-  }
-
-  // 5. Site metadata (extract from files)
-  const site = await extractSiteMetadata(files, generateSchema);
-
-  // 6. Load LLM context (optional)
-  const llmContext = await loadLLMContext();
-
-  // 7. Build LLM index
+async function readConfigOrExit(argv, log) {
   try {
-    if (!options['dry-run']) {
-      await buildLLMIndex(options.llm, modules, site, llmContext);
-      console.log(chalk.green(`LLM index written to ${options.llm}`));
-    } else {
-      console.log(chalk.blue(`[Dry Run] Would build LLM index at ${options.llm}`));
-    }
+    return await loadConfig(process.cwd(), argv.config || CONFIG_FILE);
   } catch (err) {
-    errorCount++;
-    console.error(chalk.red(`Error building LLM index: ${err.message}`));
+    log.error(err.message);
+    process.exit(2);
+  }
+}
+
+function runBuild(command, log) {
+  if (process.env.npm_lifecycle_event === 'postbuild') {
+    log.warn('Ignoring --build inside a postbuild script, to avoid running the build twice.');
+    return;
+  }
+  log.info(chalk.blue(`Building: ${command}`));
+  const result = spawnSync(command, { stdio: 'inherit', shell: true });
+  if (result.status !== 0) {
+    log.error(`Build failed with exit code ${result.status}.`);
+    process.exit(result.status || 1);
+  }
+}
+
+const rel = (p) => path.relative(process.cwd(), p) || '.';
+
+async function runGenerate(argv) {
+  const log = makeLogger(argv);
+  const fileConfig = await readConfigOrExit(argv, log);
+  const build = argv.build ?? fileConfig.build;
+  if (build) runBuild(build, log);
+
+  const report = await generate(explicitOptions(argv), fileConfig);
+
+  if (argv.json) {
+    console.log(JSON.stringify(report, null, 2));
+    process.exit(report.ok ? 0 : 1);
   }
 
-  // 8. Summary
-  console.log(chalk.bold(`\nSummary:`));
-  console.log(`  Files processed: ${files.length}`);
-  console.log(`  JSON-LD written: ${writtenCount}`);
-  console.log(`  Skipped (unchanged/dry-run): ${skippedCount}`);
-  if (errorCount > 0) {
-    console.log(chalk.red(`  Errors: ${errorCount}`));
+  const verb = report.dryRun ? 'would write' : 'wrote';
+  log.info(chalk.bold(`langshakeit ${GENERATOR.version}`) + chalk.gray(`  ${report.baseUrl} (${report.baseUrlSource})`));
+  for (const f of report.written) log.detail(chalk.green(`  ${verb} ${f}`));
+  for (const f of report.unchanged) log.detail(chalk.gray(`  unchanged ${f}`));
+  for (const s of report.skipped) log.detail(chalk.gray(`  skipped ${s.file}: ${s.reason}`));
+  for (const f of report.pruned) log.detail(chalk.yellow(`  ${report.dryRun ? 'would remove' : 'removed'} ${f}`));
+  if (report.llmsTxt?.skipped) log.warn(`llms.txt not written: ${report.llmsTxt.skipped}`);
+  for (const e of report.errors) log.error(`${e.file}: ${e.message}`);
+  if (isPlaceholderBase(report)) {
+    log.warn('No public URL found, so module links point at http://localhost. Set it once with: langshakeit init --base-url https://your-site.com');
   }
-  console.log(chalk.green('Done.'));
-})();
+  if (report.pagesScanned === 0 && report.errors.length === 0) log.warn(`No HTML pages found in ${rel(report.input)}.`);
+
+  const parts = [
+    `${report.modules.length} modules`,
+    `${report.written.length} ${report.dryRun ? 'to write' : 'written'}`,
+    `${report.unchanged.length} unchanged`,
+  ];
+  if (report.pruned.length) parts.push(`${report.pruned.length} ${report.dryRun ? 'to remove' : 'removed'}`);
+  if (report.skipped.length) parts.push(`${report.skipped.length} pages skipped`);
+  log.info(`${parts.join(', ')} in ${report.durationMs} ms`);
+  log.info(
+    chalk.gray(
+      `  ${rel(report.llm.file)} ${report.llm.written ? (report.dryRun ? 'would change' : 'updated') : 'unchanged'}` +
+        (report.llmsTxt && !report.llmsTxt.skipped
+          ? `, ${rel(report.llmsTxt.file)} ${report.llmsTxt.written ? (report.dryRun ? 'would change' : 'updated') : 'unchanged'}`
+          : ''),
+    ),
+  );
+  process.exit(report.ok ? 0 : 1);
+}
+
+function isPlaceholderBase(report) {
+  return report.baseUrlSource === 'default';
+}
+
+async function runVerify(argv) {
+  const log = makeLogger(argv);
+  const fileConfig = await readConfigOrExit(argv, log);
+  const result = await verify(explicitOptions(argv), fileConfig);
+  const stale = argv.strict && result.stale?.length > 0;
+  const ok = result.ok && !stale;
+
+  if (argv.json) {
+    console.log(JSON.stringify({ ...result, ok }, null, 2));
+    process.exit(ok ? 0 : 1);
+  }
+  for (const e of result.errors) log.error(`  ${e}`);
+  if (result.stale?.length) {
+    const print = argv.strict ? log.error : log.warn;
+    print(`Out of date with the build output. Run langshakeit to refresh:`);
+    for (const s of result.stale) print(`  ${s}`);
+  }
+  if (result.ok) log.info(chalk.green(`Verified ${result.modules} modules, Merkle root ${result.merkleRoot}`));
+  else log.error(`Verification failed with ${result.errors.length} error(s).`);
+  process.exit(ok ? 0 : 1);
+}
+
+async function runInit(argv) {
+  const log = makeLogger(argv);
+  const existing = await readConfigOrExit(argv, log);
+  const options = resolveOptions(existing, explicitOptions(argv));
+  if (!options.baseUrl) {
+    const inputDir = path.resolve(options.input);
+    const home = (await fs.pathExists(path.join(inputDir, 'index.html'))) ? await parseHtmlFile(path.join(inputDir, 'index.html')) : null;
+    options.baseUrl = (await detectBaseUrl(inputDir, home))?.url;
+  }
+  if (argv.build) options.build = argv.build;
+  const configPath = await saveConfig(options);
+  log.info(chalk.green(`Wrote ${rel(configPath)}`));
+  const contextPath = path.resolve(options.context || DEFAULTS.context);
+  if (!(await fs.pathExists(contextPath))) {
+    await fs.writeJson(contextPath, EXAMPLE_CONTEXT, { spaces: 2 });
+    log.info(chalk.green(`Wrote ${rel(contextPath)} (edit it to describe your site)`));
+  }
+  if (!options.baseUrl) log.warn('Set your public URL in langshake.config.json ("base-url") or pass --base-url.');
+  log.info(`Next: build your site, then run ${chalk.bold('langshakeit')}. Add it to "postbuild" to run on every build.`);
+}
+
+yargs(hideBin(process.argv))
+  .scriptName('langshakeit')
+  .usage('$0 [command] [options]\n\nGenerate verifiable JSON-LD modules, .well-known/llm.json and llms.txt from a built static site.')
+  .options(sharedOptions)
+  .command(['generate', '$0'], 'Generate modules, llm.json and llms.txt (default)', (y) => y.options(generateOptions), runGenerate)
+  .command('verify', 'Check checksums and the Merkle root, and whether files are stale', (y) =>
+    y.option('strict', { type: 'boolean', describe: 'Also fail when files are out of date with the build output' }), runVerify)
+  .command('init', `Create ${CONFIG_FILE} and llm_context.json`, (y) => y.option('build', generateOptions.build), runInit)
+  .example('$0', 'Use langshake.config.json, or defaults: out/ -> public/langshake')
+  .example('$0 -i dist -u https://example.com', 'Astro/Vite output with an explicit URL')
+  .example('$0 --dry-run --verbose', 'Preview changes')
+  .example('$0 verify --strict', 'CI check: files intact and up to date')
+  .example('$0 --json', 'Report for scripts and AI agents')
+  .strictCommands()
+  .strictOptions()
+  .alias('h', 'help')
+  .version(GENERATOR.version)
+  .wrap(Math.min(110, process.stdout.columns || 110))
+  .fail((msg, err) => {
+    if (err) throw err;
+    console.error(chalk.red(msg));
+    console.error(`Run ${chalk.bold('langshakeit --help')} for usage.`);
+    process.exit(2);
+  })
+  .parseAsync()
+  .catch((err) => {
+    console.error(chalk.red(err.stack || err.message));
+    process.exit(1);
+  });

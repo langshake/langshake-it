@@ -12,7 +12,9 @@ function makeTempDir() {
   return fs.mkdtemp(path.join(os.tmpdir(), 'langshake-simplesite-'));
 }
 
-describe('Langshake CLI integration (Next.js simple-site)', () => {
+// Reason: this test runs `npm install` and a real Next.js build, which needs the network
+// and takes minutes. Run it with `npm run test:e2e` (sets LANGSHAKE_E2E=1).
+describe.skipIf(!process.env.LANGSHAKE_E2E)('Langshake CLI integration (Next.js simple-site)', () => {
   let tempDir;
   let outDir;
   let llmPath;
