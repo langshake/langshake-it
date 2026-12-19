@@ -60,6 +60,6 @@ export async function writeJsonLD(outDir, slug, jsonLD, cache, options = {}) {
     if (cache) cache[slug] = hash;
     return { written: true, hash, file: filePath };
   } catch (err) {
-    throw new Error(`Failed to write JSON-LD for slug '${slug}': ${err.message}`);
+    throw new Error(`Failed to write JSON-LD for slug '${slug}': ${err.message}`, { cause: err });
   }
 }

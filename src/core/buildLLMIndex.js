@@ -87,6 +87,6 @@ export async function buildLLMIndex(llmPath, modules, site, llmContext, extras =
     await fs.writeJson(llmPath, index, { spaces: 2 });
     return { written: true, changed, index };
   } catch (err) {
-    throw new Error(`Failed to build LLM index: ${err.message}`);
+    throw new Error(`Failed to build LLM index: ${err.message}`, { cause: err });
   }
 }

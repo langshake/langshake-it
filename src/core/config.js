@@ -75,7 +75,7 @@ export async function loadConfig(cwd = process.cwd(), file = CONFIG_FILE) {
     const raw = await fs.readJson(configPath);
     return raw && typeof raw === 'object' ? raw : {};
   } catch (err) {
-    throw new Error(`Could not parse ${configPath}: ${err.message}`);
+    throw new Error(`Could not parse ${configPath}: ${err.message}`, { cause: err });
   }
 }
 

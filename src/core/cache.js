@@ -18,7 +18,7 @@ export async function readCache(cachePath = CACHE_PATH) {
     // If file is not an object, reset
     await fs.writeJson(cachePath, {}, { spaces: 2 });
     return {};
-  } catch (err) {
+  } catch {
     // On error, reset cache file
     await fs.writeJson(cachePath, {}, { spaces: 2 });
     return {};
@@ -35,6 +35,6 @@ export async function writeCache(cachePath = CACHE_PATH, data) {
   try {
     await fs.writeJson(cachePath, data, { spaces: 2 });
   } catch (err) {
-    throw new Error(`Failed to write cache: ${err.message}`);
+    throw new Error(`Failed to write cache: ${err.message}`, { cause: err });
   }
 }

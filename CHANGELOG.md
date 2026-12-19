@@ -7,6 +7,13 @@
 - **Requires Node.js 20.19 or newer.** Node 18 is end-of-life, and the updated dependencies below need Node 20.
 - Updated runtime dependencies: cheerio 1.2, globby 16, yargs 18, chalk 5.6 and fs-extra 11.4. This removes the high-severity advisories in undici and picomatch.
 
+### Development
+
+- ESLint 10 with a flat config (`eslint.config.js`), replacing `.eslintrc.cjs` and `.eslintignore`.
+- Vitest 4, execa 9.6 and Prettier 3.10.
+- The Next.js end-to-end fixture now uses Next.js 16 and React 19.
+- Rethrown errors keep the original error as `cause`.
+
 ### Known issues
 
 - cheerio still depends on css-what 6, which has moderate advisories about parsing crafted CSS selectors. LangshakeIt only uses fixed selectors from its own code, so it is not exposed. The fix arrives when cheerio moves to css-what 8.1.
