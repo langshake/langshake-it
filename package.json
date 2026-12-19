@@ -1,6 +1,6 @@
 {
   "name": "langshakeit",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Generate verifiable Schema.org JSON-LD modules, .well-known/llm.json and llms.txt from any static site build, so AI agents can find and trust your content.",
   "type": "module",
   "main": "./src/index.js",
@@ -18,7 +18,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=18.18"
+    "node": ">=20.19"
   },
   "directories": {
     "test": "tests"
@@ -57,11 +57,11 @@
     "url": "https://github.com/langshake/langshake-it/issues"
   },
   "dependencies": {
-    "chalk": "^5.4.1",
-    "cheerio": "^1.0.0",
-    "fs-extra": "^11.3.0",
-    "globby": "^14.1.0",
-    "yargs": "^17.7.2"
+    "chalk": "^5.6.2",
+    "cheerio": "^1.2.0",
+    "fs-extra": "^11.4.1",
+    "globby": "^16.2.4",
+    "yargs": "^18.2.1"
   },
   "devDependencies": {
     "eslint": "^8.57.1",

@@ -17,14 +17,14 @@ npm run build && langshakeit
 ```
 
 ```
-langshakeit 1.1.0  https://example.com (robots.txt)
+langshakeit 1.1.1  https://example.com (robots.txt)
 10 modules, 2 written, 8 unchanged in 150 ms
   public/.well-known/llm.json updated, public/llms.txt updated
 ```
 
 ## Install
 
-LangshakeIt needs Node.js 18.18 or newer.
+LangshakeIt needs Node.js 20.19 or newer.
 
 ```bash
 git clone https://github.com/langshake/langshake-it
